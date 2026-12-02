@@ -1,0 +1,364 @@
+# VAMI hybrid inverter — Modbus register map
+#
+# Device:   VAMI VMIW-6.6K48L1 (sold in Vietnam as Ecopower EP-6.6KVM-X2)
+# Serial:   300200600260300166 (reference unit)
+# Transport: Modbus RTU 9600 8N1 over the inverter "WIFI" port (true RS232 via MAX3232)
+# Bus addr:  1
+#
+# NO VENDOR DOCUMENT EXISTS for this family. Every entry was measured on a live
+# machine; the source of truth is the firmware map and the backend mapper, which
+# this file mirrors:
+#   - firmware-shared/lib/solariot-readers/src/vami_registers.h  (addresses, scales, provenance)
+#   - firmware-shared/lib/solariot-readers/src/vami_registers.cpp (poll groups)
+#   - luxsolar-portal-backend-go/parser/mapper_vami.go            (decimal keys, field mapping, gates)
+#
+# `dec` is the key the backend sees: frames arrive as Registers.Hold, a map keyed
+# by the DECIMAL register number as a string. 32-bit counters are hi-word-first
+# (big-endian), so `dec` is the HI word and the value spans dec..dec+1.
+#
+# status:
+#   confirmed   - corroborated (clock decode, V×I=P identity, second instrument, or nameplate match)
+#   provisional - plausible but not yet cross-checked against the vendor app; gated off the dashboard
+#
+# Supported function codes (established by truncated-frame probing): 0x03, 0x06, 0x10.
+# No input registers, no coils. Error semantics:
+#   exception 0x12  = address not implemented
+#   exception 0x11  = malformed frame / bad CRC
+#   NO REPLY        = well-formed request to an unimplemented address  (SILENCE IS A FAILED READ)
+
+meta:
+  brand: VAMI
+  model: VMIW-6.6K48L1
+  protocol: modbus-rtu
+  baud: 9600
+  framing: 8N1
+  slave_id: 1
+  bin_type: 7              # gateway binary envelope type routed to parser/raw_vami.go
+  frame_magic: 0xA1        # shared with Deye/Chisage/Solarman; routing is on bin_type, not this byte
+  function_codes: [0x03, 0x06, 0x10]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Live telemetry (polled every frame — FAST tier)
+# ─────────────────────────────────────────────────────────────────────────────
+telemetry:
+
+  grid:
+    - name: grid_voltage
+      hex: 0x100B
+      dec: 4107
+      type: u16
+      scale: 0.1
+      unit: V
+      status: confirmed
+      mirrors: [0x0C1F, 0x0E0B]
+      note: >
+        Primary grid voltage. Mirrors follow the inverter OUTPUT, not the grid —
+        they equal the grid only on bypass, so an outage is detected from the two
+        PRIMARY registers only (voltage AND frequency both 0), never the mirrors.
+    - name: grid_frequency
+      hex: 0x100D
+      dec: 4109
+      type: u16
+      scale: 0.01
+      unit: Hz
+      status: confirmed
+      mirrors: [0x0C21, 0x0E0D]
+    - name: grid_voltage_mirror_1
+      hex: 0x0C1F
+      dec: 3103
+      type: u16
+      scale: 0.1
+      unit: V
+      status: confirmed
+      note: Free consistency check in the mapper; tracks output, not grid.
+    - name: grid_frequency_mirror_1
+      hex: 0x0C21
+      dec: 3105
+      type: u16
+      scale: 0.01
+      unit: Hz
+      status: confirmed
+    - name: grid_power
+      hex: 0xA0AD
+      dec: 41133
+      type: i16
+      scale: 1
+      unit: W
+      status: confirmed
+      sign: "positive = import (buy), negative = export (sell)"
+      note: >
+        Moved to the FAST tier 2026-09-16 — on the slow rotation it refreshed only
+        ~every 10 min and the dashboard held a stale grid needle.
+
+  solar:
+    - name: mppt_count
+      hex: 0x0A00
+      dec: 2560
+      type: u16
+      scale: 1
+      unit: count
+      status: confirmed
+      note: Reads 2.
+    - name: pv_power_total
+      hex: 0x0A0C
+      dec: 2572
+      type: u16
+      scale: 1
+      unit: W
+      status: confirmed
+      note: Published only when it equals pv1_power + pv2_power exactly.
+    - name: pv1_voltage
+      hex: 0x0A0F
+      dec: 2575
+      type: u16
+      scale: 0.1
+      unit: V
+      status: confirmed
+    - name: pv1_current
+      hex: 0x0A10
+      dec: 2576
+      type: u16
+      scale: 0.1
+      unit: A
+      status: confirmed
+      note: Scale pinned by V×I=P product identity in the mapper.
+    - name: pv1_power
+      hex: 0x0A11
+      dec: 2577
+      type: u16
+      scale: 1
+      unit: W
+      status: confirmed
+    - name: pv2_voltage
+      hex: 0x0A13
+      dec: 2579
+      type: u16
+      scale: 0.1
+      unit: V
+      status: confirmed
+    - name: pv2_current
+      hex: 0x0A14
+      dec: 2580
+      type: u16
+      scale: 0.1
+      unit: A
+      status: confirmed
+    - name: pv2_power
+      hex: 0x0A15
+      dec: 2581
+      type: u16
+      scale: 1
+      unit: W
+      status: confirmed
+
+  battery:
+    - name: battery_soc
+      hex: 0x0915
+      dec: 2325
+      type: u16
+      scale: 1
+      unit: "%"
+      status: confirmed
+      bounds: [1, 100]
+      note: Zero is REJECTED (sentinel, not a measurement), not merely bounded.
+    - name: battery_voltage
+      hex: 0x0916
+      dec: 2326
+      type: u16
+      scale: 0.1
+      unit: V
+      status: confirmed
+    - name: battery_current
+      hex: 0x0917
+      dec: 2327
+      type: i16
+      scale: 0.1
+      unit: A
+      status: confirmed
+      sign: "device: negative = discharging. Backend FLIPS to positive = discharging (fleet convention)."
+    - name: battery_power
+      hex: 0x0918
+      dec: 2328
+      type: i16
+      scale: 1
+      unit: W
+      status: confirmed
+      sign: "device: positive = charging. Backend flow flips to positive = discharging."
+      note: Block confirmed by V×I=P on both signs (53.1 V × -34.6 A = -1837 vs -1858 W reported).
+
+  ac_output:
+    - name: ac_voltage
+      hex: 0x0C15
+      dec: 3093
+      type: u16
+      scale: 0.1
+      unit: V
+      status: confirmed
+      note: EPS/backup output voltage comes from HERE, not from 0x100B (which is the grid).
+    - name: ac_current
+      hex: 0x0C16
+      dec: 3094
+      type: u16
+      scale: 0.1
+      unit: A
+      status: confirmed
+    - name: ac_frequency
+      hex: 0x0C17
+      dec: 3095
+      type: u16
+      scale: 0.01
+      unit: Hz
+      status: provisional
+      note: Frequency slot by layout; one debug read during an outage would confirm.
+    - name: ac_power
+      hex: 0x0C18
+      dec: 3096
+      type: u16
+      scale: 1
+      unit: W
+      status: confirmed
+      note: Active power. Load fallback when 0x1021 is absent.
+    - name: ac_apparent
+      hex: 0x0C19
+      dec: 3097
+      type: u16
+      scale: 1
+      unit: VA
+      status: confirmed
+      note: Gates the AC record via V×I=S identity.
+
+  load:
+    - name: total_load_power
+      hex: 0x1021
+      dec: 4129
+      type: u16
+      scale: 1
+      unit: W
+      status: confirmed
+      note: Total load = on-grid (0x0C18) + EPS (0x1025). Proven 0x1021 = 0x0C18 + 0x1025 over 77 frames.
+    - name: eps_power
+      hex: 0x1025
+      dec: 4133
+      type: u16
+      scale: 1
+      unit: W
+      status: provisional
+      note: EPS output power (repeats at 0x1027/0x1029/0x102F). Meaning not settled — read 0 through a 20h outage.
+
+  temperature:
+    - name: radiator_temp
+      hex: 0x0561
+      dec: 1377
+      type: u16
+      scale: 0.1
+      unit: degC
+      status: confirmed
+      bounds: [1, 120]
+      maps_to: [radiator1Temperature, dcAcTemperature]
+      note: >
+        Power-stage heat sink (igbt_temp). Proven by THERMAL INERTIA, not value range.
+        Do NOT map 0x0564 (dec 1380) — it is a hard-coded constant 300, never a measurement.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Energy counters — 32-bit big-endian, hi-word-first. `dec` is the HI word.
+# Two sources per quantity: FAST (inside live groups) and FLAT (slow nameplate/
+# counter image). Backend publishes only when the two agree (vamiU32kWhMirrored).
+# ─────────────────────────────────────────────────────────────────────────────
+counters:
+  pv_energy_total:        { fast_hi: {hex: 0x0A03, dec: 2563}, flat_hi: {hex: 0xA082, dec: 41090}, type: u32, unit: Wh, status: confirmed }
+  pv_energy_today:        { fast_hi: {hex: 0x0A09, dec: 2569}, flat_hi: {hex: 0xA088, dec: 41096}, type: u32, unit: Wh, status: confirmed }
+  battery_charge_total:   { fast_hi: {hex: 0x0903, dec: 2307}, flat_hi: {hex: 0xA06A, dec: 41066}, type: u32, unit: Wh, status: confirmed }
+  battery_charge_today:   { fast_hi: {hex: 0x0909, dec: 2313}, flat_hi: {hex: 0xA070, dec: 41072}, type: u32, unit: Wh, status: confirmed }
+  battery_discharge_total:{ fast_hi: {hex: 0x090D, dec: 2317}, flat_hi: {hex: 0xA074, dec: 41076}, type: u32, unit: Wh, status: confirmed }
+  battery_discharge_today:{ fast_hi: {hex: 0x0913, dec: 2323}, flat_hi: {hex: 0xA07A, dec: 41082}, type: u32, unit: Wh, status: confirmed }
+  grid_import_total:      { flat_hi: {hex: 0xA0A2, dec: 41122}, type: u32, unit: Wh, status: confirmed }
+  grid_import_today:      { flat_hi: {hex: 0xA0A8, dec: 41128}, type: u32, unit: Wh, status: confirmed }
+  grid_export_total:      { flat_hi: {hex: 0xA098, dec: 41112}, type: u32, unit: Wh, status: confirmed }
+  grid_export_today:      { flat_hi: {hex: 0xA09E, dec: 41118}, type: u32, unit: Wh, status: confirmed }
+  load_energy_total:      { hi: {hex: 0x0C03, dec: 3075}, type: u32, unit: Wh, status: provisional }
+  load_energy_today:      { hi: {hex: 0x0C09, dec: 3081}, type: u32, unit: Wh, status: provisional }
+  eps_energy_total:       { hi: {hex: 0x1036, dec: 4150}, type: u32, unit: Wh, status: provisional }
+  eps_energy_today:       { hi: {hex: 0x103C, dec: 4156}, type: u32, unit: Wh, status: provisional }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BMS link block (0x0800) — what the BMS TELLS the inverter, as opposed to the
+# inverter's own terminal measurements (0x0916-0x0918). Confirmed 2026-09-14
+# against the JK pack on the same bank (SOC, pack V, pack A all agreed).
+# ─────────────────────────────────────────────────────────────────────────────
+bms_link:
+  block: { hex: 0x0800, count: 27 }
+  registers:
+    - { name: bms_current,           hex: 0x080A, dec: 2058, type: i16, scale: 0.1, unit: A, status: confirmed }
+    - { name: bms_soc,               hex: 0x080B, dec: 2059, type: u16, scale: 1,   unit: "%", status: confirmed }
+    - { name: bms_voltage,           hex: 0x0811, dec: 2065, type: u16, scale: 0.1, unit: V, status: confirmed }
+    - { name: bms_charge_v_max,      hex: 0x0814, dec: 2068, type: u16, scale: 0.1, unit: V, status: confirmed }
+    - { name: bms_discharge_v_min,   hex: 0x0815, dec: 2069, type: u16, scale: 0.1, unit: V, status: confirmed }
+    - { name: bms_charge_a_max,      hex: 0x0817, dec: 2071, type: u16, scale: 0.1, unit: A, status: confirmed, maps_to: bmsLimitCharge }
+    - { name: bms_discharge_a_max,   hex: 0x0819, dec: 2073, type: u16, scale: 0.1, unit: A, status: confirmed, maps_to: bmsLimitDischarge }
+  note: >
+    Scale ×0.1 A pinned by a two-sided bracket (×1 = 800 A > 140 A nameplate; ×0.01
+    = 8 A < measured 59.9 A charge). No pack capacity (Ah) anywhere in this block.
+    Registers from 0x081B read 0xFFFF (implemented-but-empty filler).
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Nameplate / identity (0xA000 block, read once as `ident`, also in slow tier)
+# All four power/current figures match the published VMIW-6.6K48L1 datasheet.
+# ─────────────────────────────────────────────────────────────────────────────
+nameplate:
+  block: { hex: 0xA000, count: 48 }
+  registers:
+    - { name: nominal_ac_v,  hex: 0xA002, dec: 40962, type: u16, scale: 1, unit: V, example: 230,   status: confirmed }
+    - { name: max_pv_v,      hex: 0xA003, dec: 40963, type: u16, scale: 1, unit: V, example: 500,   status: confirmed }
+    - { name: nominal_bat_v, hex: 0xA005, dec: 40965, type: u16, scale: 1, unit: V, example: 48,    status: confirmed }
+    - { name: grid_charge_a, hex: 0xA007, dec: 40967, type: u16, scale: 1, unit: A, example: 120,   status: confirmed }
+    - { name: chg_dischg_a,  hex: 0xA008, dec: 40968, type: u16, scale: 1, unit: A, example: 140,   status: confirmed }
+    - { name: rated_power_w, hex: 0xA00D, dec: 40973, type: u16, scale: 1, unit: W, example: 6600,  status: confirmed }
+    - { name: max_pv_w,      hex: 0xA00F, dec: 40975, type: u16, scale: 1, unit: W, example: 13200, status: confirmed }
+  serial:
+    hex: 0xA015
+    dec: 40981
+    length_registers: 18
+    encoding: "ONE ASCII character per register in the LOW byte (high byte 0x00)"
+    note: Read as 16-bit words it looks like meaningless small integers — the single easiest thing to get wrong.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Settings — WRITE targets (FC06 / FC10). Canonical (unflattened) addresses.
+# The read-back image at 0xB000 is 0x3000/0x3100/0x3200 with holes squeezed out;
+# offsets past the first hole do NOT line up, so WRITE to the canonical addresses.
+# ─────────────────────────────────────────────────────────────────────────────
+settings:
+  flattened_image: { hex: 0xB000, dec: 45056, note: "read-only flattened image + clock; do not write here" }
+  registers:
+    - { name: batt_bulk_v,       hex: 0x3005, dec: 12293, type: u16, scale: 0.1, unit: V, access: rw, status: confirmed }
+    - { name: batt_float_v,      hex: 0x3006, dec: 12294, type: u16, scale: 0.1, unit: V, access: rw, status: confirmed }
+    - { name: batt_cutoff_v,     hex: 0x3007, dec: 12295, type: u16, scale: 0.1, unit: V, access: rw, status: confirmed }
+    - { name: max_discharge_a,   hex: 0x3009, dec: 12297, type: u16, scale: 1,   unit: A, access: rw, status: confirmed, note: "100 A on reference unit; not in the flattened image — only the canonical block carries it" }
+    - { name: max_charge_a,      hex: 0x300A, dec: 12298, type: u16, scale: 1,   unit: A, access: rw, status: confirmed }
+
+clock:
+  hex: 0x1100
+  dec: 4352
+  length_registers: 7
+  format: "year(offset from 2000), month, day, hour, minute, second, weekday"
+  note: "ANCHOR. If the clock decodes correctly, the addressing is right — check it FIRST on any new model."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Poll groups (firmware). Reads are NOT merged across regions — the address
+# decoder rejects the gaps and would fail the whole request.
+# ─────────────────────────────────────────────────────────────────────────────
+poll_groups:
+  fast:            # read in FULL on every poll(); a failed fast group drops the whole frame
+    - { start: 0x1000, count: 62, fc: 0x03, desc: "grid / load + unnamed 0x1020 region" }
+    - { start: 0x0A00, count: 24, fc: 0x03, desc: "solar: MPPT count, two strings, counters" }
+    - { start: 0x0C00, count: 48, fc: 0x03, desc: "AC output record: V, I, F, P, S" }
+    - { start: 0x0900, count: 32, fc: 0x03, desc: "battery record V/I/P + fast energy counters" }
+    - { start: 0xA0A8, count: 8,  fc: 0x03, desc: "grid power + import/export counters" }
+  slow:            # ONE group per tick, round-robin; a failed slow read is not a failed poll
+    - { start: 0xB000, count: 83, fc: 0x03, desc: "flattened settings image + clock" }
+    - { start: 0xA000, count: 48, fc: 0x03, desc: "nameplate + serial" }
+    - { start: 0xA060, count: 80, fc: 0x03, desc: "energy counters (Wh, 32-bit BE)" }
+    - { start: 0x3000, count: 16, fc: 0x03, desc: "canonical settings (0x3009/0x300A not in image)" }
+    - { start: 0x0560, count: 8,  fc: 0x03, desc: "temperature block (x0.1 degC)" }
+    - { start: 0x0800, count: 27, fc: 0x03, desc: "BMS link block" }
+  ident:           # read once, not per poll
+    - { start: 0xA000, count: 48, fc: 0x03, desc: "nameplate + serial (signature match)" }
